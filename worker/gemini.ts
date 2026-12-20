@@ -23,6 +23,7 @@ export interface ManagerResponse {
 const VALID_MODULES = [
   'dashboard',
   'ai-manager',
+  'production-engine',
   'riset-tren',
   'ide-konten',
   'script-writer',

@@ -13,6 +13,29 @@ import {
   runAiManagerTurnWorker,
   type ManagerHistoryItem,
 } from './gemini.ts';
+import {
+  PRODUCTION_ENGINE_SCHEMA,
+  buildProductionEnginePrompt,
+} from '../shared/productionEngineSchema.ts';
+import {
+  MEDIA_LIMITS,
+  buildDemoMediaNote,
+  buildMediaCapabilities,
+  isValidHttpsExternalUrl,
+  parseMediaJobFromAssetRow,
+  serializeMediaJobNotes,
+  type MediaJobMetadata,
+  type MediaJobRecord,
+  type MediaType,
+} from '../shared/mediaProviders.ts';
+import {
+  fetchVideoBytesAdapter,
+  generateImageAdapter,
+  generateMusicAdapter,
+  generateVoiceAdapter,
+  pollVideoJobAdapter,
+  startVideoJobAdapter,
+} from './mediaProviders.ts';
 import type { AuthUser, D1Database, Env, UserRole } from './types.ts';
 
 const HONEST_SYSTEM_BASE = `Anda adalah asisten produksi konten profesional di AI Creator Studio.
@@ -45,16 +68,18 @@ function nonNegInt(val: unknown): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
+async function readJsonBody(request: Request, maxBytes = 1_000_000): Promise<Record<string, unknown>> {
   const contentLength = Number(request.headers.get('content-length') || '0');
-  if (contentLength > 1_000_000) {
-    const err = new Error('Ukuran permintaan terlalu besar (maksimal 1 MB).') as Error & { status?: number };
+  if (contentLength > maxBytes) {
+    const mb = Math.round((maxBytes / 1_000_000) * 10) / 10;
+    const err = new Error(`Ukuran permintaan terlalu besar (maksimal ${mb} MB).`) as Error & { status?: number };
     err.status = 413;
     throw err;
   }
   const text = await request.text();
-  if (text.length > 1_000_000) {
-    const err = new Error('Ukuran permintaan terlalu besar (maksimal 1 MB).') as Error & { status?: number };
+  if (text.length > maxBytes) {
+    const mb = Math.round((maxBytes / 1_000_000) * 10) / 10;
+    const err = new Error(`Ukuran permintaan terlalu besar (maksimal ${mb} MB).`) as Error & { status?: number };
     err.status = 413;
     throw err;
   }
@@ -1638,6 +1663,1329 @@ export default {
           });
           return json(result);
         }
+
+        if (pathname === '/api/ai/production-engine') {
+          const topic = cleanStr(body.topic, 1500);
+          if (!topic) {
+            return json({ error: 'Topik atau ide konten wajib diisi terlebih dahulu.' }, 400);
+          }
+
+          const businessType = cleanStr(body.businessType, 100, 'Affiliate Marketing');
+          const primaryPlatform = cleanStr(body.primaryPlatform ?? body.platform, 80, 'TikTok');
+          const targetAudience = cleanStr(body.targetAudience, 300, 'Audiens dewasa yang relevan');
+          const language = cleanStr(body.language, 60, 'Bahasa Indonesia');
+          const duration = cleanStr(body.duration, 60, '30-45 detik');
+          const visualStyle = cleanStr(body.visualStyle ?? body.contentStyle, 200, 'Visual estetis tanpa wajah');
+          const contentGoal = cleanStr(body.contentGoal, 200, 'Konversi / klik tautan');
+          const sceneCount = Math.min(8, Math.max(3, Math.floor(Number(body.sceneCount) || 5)));
+
+          type GeneratedEngine = {
+            planner: {
+              title: string;
+              ideaSummary: string;
+              researchNotes: string;
+              targetAudienceRefined: string;
+              contentAngle: string;
+              openingHook: string;
+              hookAlternatives: string[];
+              goalSummary: string;
+              primaryCta: string;
+              factVsIdeaNote: string;
+            };
+            scriptWriter: {
+              fullScript: string;
+              storytellingNotes: string;
+              totalDuration: string;
+              scenes: Array<{
+                sceneNumber: number;
+                duration: string;
+                narration: string;
+                dialogue: string;
+                subtitle: string;
+                onScreenText: string;
+                visualDirection: string;
+              }>;
+            };
+            visualGenerator: {
+              consistencyGuide: string;
+              scenes: Array<{
+                sceneNumber: number;
+                sceneLabel: string;
+                imagePromptEn: string;
+                negativePrompt: string;
+                videoPromptEn: string;
+                cameraDescription: string;
+                lighting: string;
+                objectMotion: string;
+                aspectRatio: string;
+              }>;
+            };
+            audioGenerator: {
+              musicPromptEn: string;
+              asmrPromptEn: string;
+              soundEffects: string[];
+              voiceOverDirection: string;
+              audioMoodRecommendation: string;
+              copyrightNotes: string[];
+            };
+            platformAdapter: Array<{
+              platform: 'TikTok' | 'Instagram Reels' | 'YouTube Shorts' | 'Facebook Reels';
+              hook: string;
+              structure: string;
+              caption: string;
+              cta: string;
+              hashtags: string[];
+              formatNote: string;
+            }>;
+            seo: {
+              titles: string[];
+              description: string;
+              hashtags: string[];
+              primaryKeywords: string[];
+              longTailKeywords: string[];
+              thumbnailConcepts: Array<{
+                visualDescription: string;
+                overlayText: string;
+                focalNote: string;
+              }>;
+              seoHonestyNote: string;
+            };
+            honestyNotice: string;
+          };
+
+          const generated = await generateStructuredJsonWorker<GeneratedEngine>(env, {
+            prompt: buildProductionEnginePrompt({
+              businessType,
+              topic,
+              primaryPlatform,
+              targetAudience,
+              language,
+              duration,
+              visualStyle,
+              contentGoal,
+              sceneCount,
+            }),
+            systemInstruction: `${HONEST_SYSTEM_BASE}
+Anda berperan sebagai AI Content Production Engine yang mengubah 1 ide menjadi 1 paket konten utuh siap produksi (status awal: Draft / menunggu persetujuan pemilik).
+Setiap adaptasi platform (TikTok, Instagram Reels, YouTube Shorts, Facebook Reels) WAJIB berbeda secara substansial.`,
+            thinkingLevel: 'medium',
+            schema: PRODUCTION_ENGINE_SCHEMA,
+          });
+
+          const contentId = generateId('cnt');
+          const now = new Date().toISOString();
+          const requestedProjectId = body.projectId ? cleanStr(body.projectId, 80) : null;
+          let projectId: string;
+          let isExistingProject = false;
+
+          if (requestedProjectId) {
+            const existingProj = await db
+              .prepare('SELECT id FROM projects WHERE id = ? AND user_id = ? LIMIT 1')
+              .bind(requestedProjectId, user.id)
+              .first<{ id: string }>();
+            if (existingProj) {
+              projectId = existingProj.id;
+              isExistingProject = true;
+            } else {
+              projectId = generateId('prj');
+            }
+          } else {
+            projectId = generateId('prj');
+          }
+
+          const fullPackage = {
+            contentId,
+            projectId,
+            generatedAt: now,
+            input: {
+              businessType,
+              topic,
+              primaryPlatform,
+              targetAudience,
+              language,
+              duration,
+              visualStyle,
+              contentGoal,
+            },
+            ...generated,
+          };
+
+          const imagePromptsText = [
+            `Konsistensi Visual:\n${generated.visualGenerator.consistencyGuide}`,
+            ...generated.visualGenerator.scenes.map(
+              (s) =>
+                `[Adegan ${s.sceneNumber} - ${s.sceneLabel}]\nRasio: ${s.aspectRatio}\nKamera: ${s.cameraDescription}\nPencahayaan: ${s.lighting}\nGerakan: ${s.objectMotion}\nPrompt Gambar (EN): ${s.imagePromptEn}\nNegative Prompt: ${s.negativePrompt}`
+            ),
+          ].join('\n\n');
+
+          const videoPromptsText = [
+            `Konsistensi Visual:\n${generated.visualGenerator.consistencyGuide}`,
+            ...generated.visualGenerator.scenes.map(
+              (s) =>
+                `[Adegan ${s.sceneNumber} - ${s.sceneLabel}]\nKamera: ${s.cameraDescription}\nGerakan Objek: ${s.objectMotion}\nPrompt Image-to-Video (EN): ${s.videoPromptEn}`
+            ),
+          ].join('\n\n');
+
+          const audioPromptsText = [
+            `Suasana Audio:\n${generated.audioGenerator.audioMoodRecommendation}`,
+            `Prompt Musik Orisinal (EN):\n${generated.audioGenerator.musicPromptEn}`,
+            `Prompt ASMR (EN):\n${generated.audioGenerator.asmrPromptEn}`,
+            `Sound Effects:\n${generated.audioGenerator.soundEffects.map((x) => `- ${x}`).join('\n')}`,
+            `Voice-Over:\n${generated.audioGenerator.voiceOverDirection}`,
+          ].join('\n\n');
+
+          const mappedPlatform = primaryPlatform.toLowerCase().includes('instagram')
+            ? 'Instagram'
+            : primaryPlatform.toLowerCase().includes('youtube')
+              ? 'YouTube'
+              : primaryPlatform.toLowerCase().includes('facebook')
+                ? 'Facebook'
+                : 'TikTok';
+
+          const storyboardPayload = generated.scriptWriter.scenes.map((s) => ({
+            sceneNumber: s.sceneNumber,
+            duration: s.duration,
+            visual: s.visualDirection,
+            onScreenText: s.onScreenText || s.subtitle,
+            voiceOver: [s.narration, s.dialogue ? `Dialog: ${s.dialogue}` : ''].filter(Boolean).join('\n'),
+            audioNote: generated.audioGenerator.audioMoodRecommendation,
+          }));
+
+          const adaptationsPayload = generated.platformAdapter.map((p) => ({
+            platform: p.platform,
+            formatAndDuration: p.formatNote,
+            hook: p.hook,
+            structure: p.structure,
+            styleAndTone: p.caption,
+            cta: `${p.cta} | ${p.hashtags.join(' ')}`,
+          }));
+
+          const seoPayload = {
+            titles: generated.seo.titles,
+            description: generated.seo.description,
+            hashtags: generated.seo.hashtags,
+            keywords: [...generated.seo.primaryKeywords, ...generated.seo.longTailKeywords],
+            thumbnailConcept: generated.seo.thumbnailConcepts[0]
+              ? `${generated.seo.thumbnailConcepts[0].visualDescription} | Teks: ${generated.seo.thumbnailConcepts[0].overlayText}`
+              : '',
+            contentId,
+            productionPackage: fullPackage,
+          };
+
+          const title = cleanStr(generated.planner.title || topic, 200);
+          const researchNotes = `${generated.planner.ideaSummary}\n\n${generated.planner.researchNotes}\n\n${generated.planner.factVsIdeaNote}`;
+
+          const statements = [
+            isExistingProject
+              ? db
+                  .prepare(
+                    `UPDATE projects SET
+                      title = ?, business_type = ?, platform = ?, status = 'Ide', niche = ?,
+                      language = ?, target_audience = ?, duration = ?, content_style = ?,
+                      content_goal = ?, hook = ?, script = ?, cta = ?, storyboard_json = ?,
+                      platform_adaptations_json = ?, image_prompts = ?, video_prompts = ?,
+                      audio_prompts = ?, seo_metadata_json = ?, research_notes = ?, notes = ?,
+                      owner_approved = 0, updated_at = ?
+                     WHERE id = ? AND user_id = ?`
+                  )
+                  .bind(
+                    title,
+                    businessType,
+                    mappedPlatform,
+                    cleanStr(topic, 200),
+                    language,
+                    cleanStr(generated.planner.targetAudienceRefined || targetAudience, 300),
+                    cleanStr(generated.scriptWriter.totalDuration || duration, 60),
+                    visualStyle,
+                    contentGoal,
+                    cleanStr(generated.planner.openingHook, 2000),
+                    cleanStr(generated.scriptWriter.fullScript, 25000),
+                    cleanStr(generated.planner.primaryCta, 1000),
+                    JSON.stringify(storyboardPayload),
+                    JSON.stringify(adaptationsPayload),
+                    cleanStr(imagePromptsText, 25000),
+                    cleanStr(videoPromptsText, 25000),
+                    cleanStr(audioPromptsText, 25000),
+                    JSON.stringify(seoPayload),
+                    cleanStr(researchNotes, 15000),
+                    cleanStr(`Content ID: ${contentId}\n${generated.honestyNotice}`, 5000),
+                    now,
+                    projectId,
+                    user.id
+                  )
+              : db
+                  .prepare(
+                    `INSERT INTO projects (
+                      id, user_id, title, business_type, platform, status, niche, language,
+                      target_audience, duration, content_style, content_goal, hook, script, cta,
+                      storyboard_json, platform_adaptations_json, image_prompts, video_prompts,
+                      audio_prompts, seo_metadata_json, research_notes, notes, owner_approved,
+                      created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'Ide', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+                  )
+                  .bind(
+                    projectId,
+                    user.id,
+                    title,
+                    businessType,
+                    mappedPlatform,
+                    cleanStr(topic, 200),
+                    language,
+                    cleanStr(generated.planner.targetAudienceRefined || targetAudience, 300),
+                    cleanStr(generated.scriptWriter.totalDuration || duration, 60),
+                    visualStyle,
+                    contentGoal,
+                    cleanStr(generated.planner.openingHook, 2000),
+                    cleanStr(generated.scriptWriter.fullScript, 25000),
+                    cleanStr(generated.planner.primaryCta, 1000),
+                    JSON.stringify(storyboardPayload),
+                    JSON.stringify(adaptationsPayload),
+                    cleanStr(imagePromptsText, 25000),
+                    cleanStr(videoPromptsText, 25000),
+                    cleanStr(audioPromptsText, 25000),
+                    JSON.stringify(seoPayload),
+                    cleanStr(researchNotes, 15000),
+                    cleanStr(`Content ID: ${contentId}\n${generated.honestyNotice}`, 5000),
+                    now,
+                    now
+                  ),
+            db
+              .prepare(
+                `INSERT INTO ideas (id, user_id, project_id, title, business_type, platform, angle, hook_3s, core_value, cta, visual_approach, platform_adaptations_json, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(
+                generateId('ide'),
+                user.id,
+                projectId,
+                title,
+                businessType,
+                mappedPlatform,
+                cleanStr(generated.planner.contentAngle, 1000),
+                cleanStr(generated.planner.openingHook, 1000),
+                cleanStr(generated.planner.ideaSummary, 1500),
+                cleanStr(generated.planner.primaryCta, 500),
+                cleanStr(visualStyle, 500),
+                JSON.stringify({ contentId, platforms: generated.platformAdapter }),
+                now,
+                now
+              ),
+            db
+              .prepare(
+                `INSERT INTO scripts (id, user_id, project_id, title, business_type, platform, language, estimated_duration, hook_options_json, selected_hook, full_script, storytelling_notes, cta, storyboard_json, platform_adaptations_json, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(
+                generateId('scr'),
+                user.id,
+                projectId,
+                title,
+                businessType,
+                mappedPlatform,
+                language,
+                cleanStr(generated.scriptWriter.totalDuration || duration, 60),
+                JSON.stringify(generated.planner.hookAlternatives),
+                cleanStr(generated.planner.openingHook, 2000),
+                cleanStr(generated.scriptWriter.fullScript, 25000),
+                cleanStr(generated.scriptWriter.storytellingNotes, 3000),
+                cleanStr(generated.planner.primaryCta, 1000),
+                JSON.stringify(generated.scriptWriter.scenes),
+                JSON.stringify(generated.platformAdapter),
+                now,
+                now
+              ),
+            db
+              .prepare(
+                `INSERT INTO prompts (id, user_id, project_id, category, title, business_type, platform, prompt_text, negative_prompt, metadata_json, created_at, updated_at)
+                 VALUES (?, ?, ?, 'image', ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(
+                generateId('prm'),
+                user.id,
+                projectId,
+                title,
+                businessType,
+                mappedPlatform,
+                cleanStr(imagePromptsText, 12000),
+                cleanStr(generated.visualGenerator.scenes[0]?.negativePrompt || '', 2000),
+                JSON.stringify({ contentId, scenes: generated.visualGenerator.scenes, consistencyGuide: generated.visualGenerator.consistencyGuide }),
+                now,
+                now
+              ),
+            db
+              .prepare(
+                `INSERT INTO prompts (id, user_id, project_id, category, title, business_type, platform, prompt_text, negative_prompt, metadata_json, created_at, updated_at)
+                 VALUES (?, ?, ?, 'video', ?, ?, ?, ?, '', ?, ?, ?)`
+              )
+              .bind(
+                generateId('prm'),
+                user.id,
+                projectId,
+                title,
+                businessType,
+                mappedPlatform,
+                cleanStr(videoPromptsText, 12000),
+                JSON.stringify({ contentId, scenes: generated.visualGenerator.scenes }),
+                now,
+                now
+              ),
+            db
+              .prepare(
+                `INSERT INTO prompts (id, user_id, project_id, category, title, business_type, platform, prompt_text, negative_prompt, metadata_json, created_at, updated_at)
+                 VALUES (?, ?, ?, 'audio', ?, ?, ?, ?, '', ?, ?, ?)`
+              )
+              .bind(
+                generateId('prm'),
+                user.id,
+                projectId,
+                title,
+                businessType,
+                mappedPlatform,
+                cleanStr(audioPromptsText, 12000),
+                JSON.stringify({ contentId, ...generated.audioGenerator }),
+                now,
+                now
+              ),
+            db
+              .prepare(
+                `INSERT INTO prompts (id, user_id, project_id, category, title, business_type, platform, prompt_text, negative_prompt, metadata_json, created_at, updated_at)
+                 VALUES (?, ?, ?, 'seo', ?, ?, ?, ?, '', ?, ?, ?)`
+              )
+              .bind(
+                generateId('prm'),
+                user.id,
+                projectId,
+                title,
+                businessType,
+                mappedPlatform,
+                cleanStr(generated.seo.description, 10000),
+                JSON.stringify({ contentId, ...generated.seo }),
+                now,
+                now
+              ),
+          ];
+
+          await db.batch(statements);
+
+          const savedProj = await db
+            .prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?')
+            .bind(projectId, user.id)
+            .first<Record<string, unknown>>();
+
+          return json({
+            package: fullPackage,
+            project: savedProj ? mapProjectRow(savedProj) : null,
+          });
+        }
+      }
+
+      // ===== AI MEDIA PRODUCTION STUDIO (Metadata di D1, TANPA blob base64 / R2) =====
+      if (pathname === '/api/media/capabilities' && method === 'GET') {
+        const db = requireDb(env);
+        await requireUser(db, request);
+        return json({
+          runtime: 'cloudflare-workers',
+          d1Connected: true,
+          capabilities: buildMediaCapabilities(Boolean(env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim())),
+        });
+      }
+
+      if (pathname === '/api/media/library' && method === 'GET') {
+        const db = requireDb(env);
+        const user = await requireUser(db, request);
+        const projectIdFilter = cleanStr(url.searchParams.get('projectId') || '', 80);
+        const mediaTypeFilter = cleanStr(url.searchParams.get('mediaType') || '', 20);
+        const dateFilter = cleanStr(url.searchParams.get('date') || '', 20);
+
+        const res = await db
+          .prepare('SELECT * FROM assets WHERE user_id = ? ORDER BY created_at DESC LIMIT 300')
+          .bind(user.id)
+          .all<{
+            id: string;
+            user_id: string;
+            project_id: string | null;
+            file_name: string;
+            file_type: string;
+            file_size_bytes: number;
+            google_drive_url: string;
+            notes: string;
+            created_at: string;
+            updated_at: string;
+          }>();
+
+        const items = (res.results || [])
+          .map(parseMediaJobFromAssetRow)
+          .filter((item): item is MediaJobRecord => item !== null)
+          .filter((item) => (!projectIdFilter ? true : item.projectId === projectIdFilter))
+          .filter((item) => (!mediaTypeFilter ? true : item.mediaType === mediaTypeFilter))
+          .filter((item) => (!dateFilter ? true : item.createdAt.slice(0, 10) === dateFilter));
+
+        return json({ items });
+      }
+
+      if (pathname === '/api/media/jobs' && method === 'POST') {
+        const db = requireDb(env);
+        const user = await requireUser(db, request);
+        const body = await readJsonBody(request);
+        const mediaTypeRaw = cleanStr(body.mediaType, 20, 'image');
+        const mediaType: MediaType = ['image', 'video', 'voice', 'music'].includes(mediaTypeRaw)
+          ? (mediaTypeRaw as MediaType)
+          : 'image';
+        const externalUrl = cleanStr(body.externalUrl, MEDIA_LIMITS.maxExternalUrlChars);
+        const urlCheck = isValidHttpsExternalUrl(externalUrl);
+        if (!urlCheck.ok) {
+          return json({ error: urlCheck.reason || 'URL eksternal tidak valid.' }, 400);
+        }
+
+        const prompt = cleanStr(body.prompt, MEDIA_LIMITS.maxTtsChars);
+        if (!prompt) return json({ error: 'Prompt atau naskah wajib diisi.' }, 400);
+
+        const id = generateId('med');
+        const now = new Date().toISOString();
+        const fileName = cleanStr(body.fileName, 200, `${mediaType}-${id}`);
+        const fileType = cleanStr(body.fileType, 80, mediaType === 'image' ? 'image/png' : mediaType === 'video' ? 'video/mp4' : 'audio/wav');
+        const meta: MediaJobMetadata = {
+          kind: 'media-job',
+          mediaType,
+          provider: cleanStr(body.provider, 120, 'Eksternal / Manual'),
+          model: cleanStr(body.model, 120, '-'),
+          prompt,
+          status: body.isDemo ? 'demo' : 'completed',
+          isDemo: Boolean(body.isDemo),
+          externalUrl,
+          aspectRatio: cleanStr(body.aspectRatio, 20) || undefined,
+          duration: cleanStr(body.duration, 20) || undefined,
+          resolution: cleanStr(body.resolution, 20) || undefined,
+          style: cleanStr(body.style, 150) || undefined,
+          voice: cleanStr(body.voice, 60) || undefined,
+          language: cleanStr(body.language, 20) || undefined,
+          costNote: cleanStr(body.costNote, 300) || undefined,
+          textOutput: cleanStr(body.textOutput, 6000) || undefined,
+        };
+
+        await db
+          .prepare(
+            `INSERT INTO assets (id, user_id, project_id, file_name, file_type, file_size_bytes, google_drive_url, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            id,
+            user.id,
+            body.projectId ? cleanStr(body.projectId, 80) : null,
+            fileName,
+            fileType,
+            nonNegInt(body.fileSizeBytes),
+            externalUrl,
+            serializeMediaJobNotes(meta),
+            now,
+            now
+          )
+          .run();
+
+        const row = await db
+          .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+          .bind(id, user.id)
+          .first<{
+            id: string;
+            user_id: string;
+            project_id: string | null;
+            file_name: string;
+            file_type: string;
+            file_size_bytes: number;
+            google_drive_url: string;
+            notes: string;
+            created_at: string;
+            updated_at: string;
+          }>();
+        return json({ item: row ? parseMediaJobFromAssetRow(row) : null }, 201);
+      }
+
+      const mediaJobMatch = pathname.match(/^\/api\/media\/jobs\/([a-zA-Z0-9_-]+)$/);
+      if (mediaJobMatch) {
+        const db = requireDb(env);
+        const user = await requireUser(db, request);
+        const id = mediaJobMatch[1];
+
+        if (method === 'PUT') {
+          const existingRow = await db
+            .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ? LIMIT 1')
+            .bind(id, user.id)
+            .first<{
+              id: string;
+              user_id: string;
+              project_id: string | null;
+              file_name: string;
+              file_type: string;
+              file_size_bytes: number;
+              google_drive_url: string;
+              notes: string;
+              created_at: string;
+              updated_at: string;
+            }>();
+          if (!existingRow) return json({ error: 'Item media tidak ditemukan.' }, 404);
+          const existingMeta = safeJsonParse<Partial<MediaJobMetadata>>(existingRow.notes, {});
+          if (existingMeta.kind !== 'media-job') {
+            return json({ error: 'Record bukan item Media Studio.' }, 400);
+          }
+
+          const body = await readJsonBody(request);
+          const externalUrl =
+            typeof body.externalUrl === 'string'
+              ? cleanStr(body.externalUrl, MEDIA_LIMITS.maxExternalUrlChars)
+              : existingRow.google_drive_url;
+          const urlCheck = isValidHttpsExternalUrl(externalUrl);
+          if (!urlCheck.ok) {
+            return json({ error: urlCheck.reason || 'URL eksternal tidak valid.' }, 400);
+          }
+
+          const fileName =
+            typeof body.fileName === 'string' && body.fileName.trim()
+              ? cleanStr(body.fileName, 200)
+              : existingRow.file_name;
+          const projectId =
+            body.projectId === null
+              ? null
+              : typeof body.projectId === 'string'
+                ? cleanStr(body.projectId, 80) || null
+                : existingRow.project_id;
+          const mergedMeta: MediaJobMetadata = {
+            ...(existingMeta as MediaJobMetadata),
+            kind: 'media-job',
+            externalUrl,
+            // Jangan izinkan klien mengubah label isDemo dari true ke false
+            isDemo: Boolean(existingMeta.isDemo),
+          };
+          const now = new Date().toISOString();
+
+          await db
+            .prepare(
+              `UPDATE assets SET project_id = ?, file_name = ?, google_drive_url = ?, notes = ?, updated_at = ?
+               WHERE id = ? AND user_id = ?`
+            )
+            .bind(projectId, fileName, externalUrl, serializeMediaJobNotes(mergedMeta), now, id, user.id)
+            .run();
+
+          const updated = await db
+            .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+            .bind(id, user.id)
+            .first<{
+              id: string;
+              user_id: string;
+              project_id: string | null;
+              file_name: string;
+              file_type: string;
+              file_size_bytes: number;
+              google_drive_url: string;
+              notes: string;
+              created_at: string;
+              updated_at: string;
+            }>();
+          return json({ item: updated ? parseMediaJobFromAssetRow(updated) : null });
+        }
+
+        if (method === 'DELETE') {
+          await db.prepare('DELETE FROM assets WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          return json({ ok: true });
+        }
+      }
+
+      if (pathname === '/api/media/image' && method === 'POST') {
+        const db = requireDb(env);
+        const user = await requireUser(db, request);
+        const body = await readJsonBody(request);
+        const prompt = cleanStr(body.prompt, MEDIA_LIMITS.maxPromptChars);
+        if (!prompt) return json({ error: 'Prompt gambar wajib diisi.' }, 400);
+
+        const aspectRatio = cleanStr(body.aspectRatio, 10, '1:1');
+        const style = cleanStr(body.style, 150, 'Fotorealistis produk studio');
+        const modelRequested = cleanStr(body.model, 80, 'gemini-3.1-flash-lite-image');
+        const imageSize = cleanStr(body.imageSize, 10, '1K');
+        const projectId = body.projectId ? cleanStr(body.projectId, 80) : null;
+        const demoMode = Boolean(body.demoMode);
+        const confirmPaid = body.confirmPaid === true;
+
+        if (!demoMode && !confirmPaid) {
+          return json(
+            {
+              error:
+                'Konfirmasi estimasi biaya wajib disetujui sebelum menjalankan model gambar berbayar. Atau aktifkan Mode Demo.',
+            },
+            400
+          );
+        }
+
+        const id = generateId('med');
+        const now = new Date().toISOString();
+
+        if (demoMode) {
+          const meta: MediaJobMetadata = {
+            kind: 'media-job',
+            mediaType: 'image',
+            provider: 'Mode Demo (Tanpa API Berbayar)',
+            model: modelRequested,
+            prompt,
+            status: 'demo',
+            isDemo: true,
+            aspectRatio,
+            style,
+            resolution: modelRequested === 'gemini-nano-banana-3' ? imageSize : undefined,
+            costNote: buildDemoMediaNote('image'),
+          };
+          await db
+            .prepare(
+              `INSERT INTO assets (id, user_id, project_id, file_name, file_type, file_size_bytes, google_drive_url, notes, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'image/demo', 0, '', ?, ?, ?)`
+            )
+            .bind(id, user.id, projectId, `demo-image-${id}`, serializeMediaJobNotes(meta), now, now)
+            .run();
+          const row = await db
+            .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+            .bind(id, user.id)
+            .first<{
+              id: string;
+              user_id: string;
+              project_id: string | null;
+              file_name: string;
+              file_type: string;
+              file_size_bytes: number;
+              google_drive_url: string;
+              notes: string;
+              created_at: string;
+              updated_at: string;
+            }>();
+          return json({
+            job: row ? parseMediaJobFromAssetRow(row) : null,
+            previewDataUrl: null,
+            message: buildDemoMediaNote('image'),
+          });
+        }
+
+        const result = await generateImageAdapter(env.GEMINI_API_KEY, {
+          prompt,
+          aspectRatio,
+          style,
+          model: modelRequested,
+          imageSize,
+        });
+
+        const ext = result.mimeType.includes('jpeg') ? 'jpg' : result.mimeType.includes('webp') ? 'webp' : 'png';
+        const meta: MediaJobMetadata = {
+          kind: 'media-job',
+          mediaType: 'image',
+          provider: 'Google Gemini API',
+          model: result.model,
+          prompt,
+          status: 'completed',
+          isDemo: false,
+          aspectRatio,
+          style,
+          resolution: result.model === 'gemini-nano-banana-3' ? imageSize : undefined,
+          costNote: 'Dijalankan dengan persetujuan biaya pengguna. File biner tidak disimpan di D1.',
+        };
+        await db
+          .prepare(
+            `INSERT INTO assets (id, user_id, project_id, file_name, file_type, file_size_bytes, google_drive_url, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)`
+          )
+          .bind(
+            id,
+            user.id,
+            projectId,
+            `image-${id}.${ext}`,
+            result.mimeType,
+            result.sizeBytes,
+            serializeMediaJobNotes(meta),
+            now,
+            now
+          )
+          .run();
+        const row = await db
+          .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+          .bind(id, user.id)
+          .first<{
+            id: string;
+            user_id: string;
+            project_id: string | null;
+            file_name: string;
+            file_type: string;
+            file_size_bytes: number;
+            google_drive_url: string;
+            notes: string;
+            created_at: string;
+            updated_at: string;
+          }>();
+        return json({
+          job: row ? parseMediaJobFromAssetRow(row) : null,
+          previewDataUrl: `data:${result.mimeType};base64,${result.base64Data}`,
+        });
+      }
+
+      if (pathname === '/api/media/video' && method === 'POST') {
+        const db = requireDb(env);
+        const user = await requireUser(db, request);
+        const body = await readJsonBody(request, 6_500_000);
+        const prompt = cleanStr(body.prompt, MEDIA_LIMITS.maxPromptChars);
+        if (!prompt) return json({ error: 'Prompt video wajib diisi.' }, 400);
+
+        const videoMode: 'text-to-video' | 'image-to-video' =
+          body.videoMode === 'image-to-video' ? 'image-to-video' : 'text-to-video';
+        const aspectRatio = cleanStr(body.aspectRatio, 10, '16:9');
+        const duration = cleanStr(body.duration, 10, '5s');
+        const resolution = cleanStr(body.resolution, 10, '720p');
+        const projectId = body.projectId ? cleanStr(body.projectId, 80) : null;
+        const demoMode = Boolean(body.demoMode);
+        const confirmPaid = body.confirmPaid === true;
+
+        if (!demoMode && !confirmPaid) {
+          return json(
+            {
+              error:
+                'Konfirmasi estimasi biaya wajib disetujui sebelum menjalankan model video (Veo / Omni Flash). Atau aktifkan Mode Demo.',
+            },
+            400
+          );
+        }
+
+        const id = generateId('med');
+        const now = new Date().toISOString();
+
+        if (demoMode) {
+          const meta: MediaJobMetadata = {
+            kind: 'media-job',
+            mediaType: 'video',
+            provider: 'Mode Demo (Tanpa API Berbayar)',
+            model: 'gemini-omni-1.2-flash',
+            prompt,
+            status: 'demo',
+            isDemo: true,
+            aspectRatio,
+            duration,
+            resolution,
+            videoMode,
+            costNote: buildDemoMediaNote('video'),
+          };
+          await db
+            .prepare(
+              `INSERT INTO assets (id, user_id, project_id, file_name, file_type, file_size_bytes, google_drive_url, notes, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'video/demo', 0, '', ?, ?, ?)`
+            )
+            .bind(id, user.id, projectId, `demo-video-${id}`, serializeMediaJobNotes(meta), now, now)
+            .run();
+          const row = await db
+            .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+            .bind(id, user.id)
+            .first<{
+              id: string;
+              user_id: string;
+              project_id: string | null;
+              file_name: string;
+              file_type: string;
+              file_size_bytes: number;
+              google_drive_url: string;
+              notes: string;
+              created_at: string;
+              updated_at: string;
+            }>();
+          return json({
+            job: row ? parseMediaJobFromAssetRow(row) : null,
+            previewDataUrl: null,
+            message: buildDemoMediaNote('video'),
+          });
+        }
+
+        const result = await startVideoJobAdapter(env.GEMINI_API_KEY, {
+          prompt,
+          aspectRatio,
+          duration,
+          resolution,
+          videoMode,
+          imageBase64: typeof body.imageBase64 === 'string' ? body.imageBase64 : undefined,
+          imageMimeType: typeof body.imageMimeType === 'string' ? body.imageMimeType : undefined,
+        });
+
+        const meta: MediaJobMetadata = {
+          kind: 'media-job',
+          mediaType: 'video',
+          provider: 'Google Gemini API',
+          model: result.model,
+          prompt,
+          status: result.status,
+          isDemo: false,
+          interactionId: result.interactionId,
+          aspectRatio,
+          duration,
+          resolution,
+          videoMode,
+          costNote: 'Pekerjaan video asynchronous dijalankan dengan persetujuan biaya pengguna.',
+        };
+        await db
+          .prepare(
+            `INSERT INTO assets (id, user_id, project_id, file_name, file_type, file_size_bytes, google_drive_url, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)`
+          )
+          .bind(
+            id,
+            user.id,
+            projectId,
+            `video-${id}.mp4`,
+            result.mimeType || 'video/mp4',
+            result.sizeBytes || 0,
+            serializeMediaJobNotes(meta),
+            now,
+            now
+          )
+          .run();
+        const row = await db
+          .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+          .bind(id, user.id)
+          .first<{
+            id: string;
+            user_id: string;
+            project_id: string | null;
+            file_name: string;
+            file_type: string;
+            file_size_bytes: number;
+            google_drive_url: string;
+            notes: string;
+            created_at: string;
+            updated_at: string;
+          }>();
+        return json({
+          job: row ? parseMediaJobFromAssetRow(row) : null,
+          previewDataUrl: result.base64Data
+            ? `data:${result.mimeType || 'video/mp4'};base64,${result.base64Data}`
+            : null,
+        });
+      }
+
+      const videoStatusMatch = pathname.match(/^\/api\/media\/video\/([a-zA-Z0-9_-]+)\/status$/);
+      if (videoStatusMatch && method === 'GET') {
+        const db = requireDb(env);
+        const user = await requireUser(db, request);
+        const jobId = videoStatusMatch[1];
+
+        const row = await db
+          .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ? LIMIT 1')
+          .bind(jobId, user.id)
+          .first<{
+            id: string;
+            user_id: string;
+            project_id: string | null;
+            file_name: string;
+            file_type: string;
+            file_size_bytes: number;
+            google_drive_url: string;
+            notes: string;
+            created_at: string;
+            updated_at: string;
+          }>();
+        if (!row) return json({ error: 'Pekerjaan video tidak ditemukan.' }, 404);
+        const job = parseMediaJobFromAssetRow(row);
+        if (!job || job.mediaType !== 'video') {
+          return json({ error: 'Record bukan pekerjaan video.' }, 400);
+        }
+        if (job.isDemo) {
+          return json({ job, hasVideo: false });
+        }
+        if (!job.interactionId) {
+          return json({ error: 'ID proses video tidak tersedia pada metadata.' }, 400);
+        }
+
+        const poll = await pollVideoJobAdapter(env.GEMINI_API_KEY, job.interactionId);
+        const existingMeta = safeJsonParse<MediaJobMetadata>(row.notes, {
+          kind: 'media-job',
+          mediaType: 'video',
+          provider: job.provider,
+          model: job.model,
+          prompt: job.prompt,
+          status: job.status,
+          isDemo: false,
+        });
+        const updatedMeta: MediaJobMetadata = {
+          ...existingMeta,
+          status: poll.status,
+          errorMessage: poll.errorMessage,
+        };
+        const now = new Date().toISOString();
+        const nextSize = poll.sizeBytes > 0 ? poll.sizeBytes : row.file_size_bytes;
+
+        await db
+          .prepare(
+            'UPDATE assets SET file_size_bytes = ?, notes = ?, updated_at = ? WHERE id = ? AND user_id = ?'
+          )
+          .bind(nextSize, serializeMediaJobNotes(updatedMeta), now, jobId, user.id)
+          .run();
+
+        const refreshed = await db
+          .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+          .bind(jobId, user.id)
+          .first<{
+            id: string;
+            user_id: string;
+            project_id: string | null;
+            file_name: string;
+            file_type: string;
+            file_size_bytes: number;
+            google_drive_url: string;
+            notes: string;
+            created_at: string;
+            updated_at: string;
+          }>();
+        return json({
+          job: refreshed ? parseMediaJobFromAssetRow(refreshed) : job,
+          hasVideo: poll.hasVideo,
+        });
+      }
+
+      const videoDownloadMatch = pathname.match(/^\/api\/media\/video\/([a-zA-Z0-9_-]+)\/download$/);
+      if (videoDownloadMatch && method === 'GET') {
+        const db = requireDb(env);
+        const user = await requireUser(db, request);
+        const jobId = videoDownloadMatch[1];
+
+        const row = await db
+          .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ? LIMIT 1')
+          .bind(jobId, user.id)
+          .first<{
+            id: string;
+            user_id: string;
+            project_id: string | null;
+            file_name: string;
+            file_type: string;
+            file_size_bytes: number;
+            google_drive_url: string;
+            notes: string;
+            created_at: string;
+            updated_at: string;
+          }>();
+        if (!row) return json({ error: 'Pekerjaan video tidak ditemukan.' }, 404);
+        const job = parseMediaJobFromAssetRow(row);
+        if (!job || job.mediaType !== 'video' || job.isDemo || !job.interactionId) {
+          return json({ error: 'File video tidak tersedia untuk diunduh.' }, 404);
+        }
+
+        const videoBin = await fetchVideoBytesAdapter(env.GEMINI_API_KEY, job.interactionId);
+        const safeName = job.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+        return new Response(videoBin.bytes, {
+          status: 200,
+          headers: {
+            'Content-Type': videoBin.mimeType,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Disposition': `inline; filename="${safeName}"`,
+          },
+        });
+      }
+
+      if (pathname === '/api/media/voice' && method === 'POST') {
+        const db = requireDb(env);
+        const user = await requireUser(db, request);
+        const body = await readJsonBody(request);
+        const text = cleanStr(body.text ?? body.prompt, MEDIA_LIMITS.maxTtsChars);
+        if (!text) return json({ error: 'Naskah voice-over wajib diisi.' }, 400);
+
+        const language = cleanStr(body.language, 20, 'id-ID');
+        const voice = cleanStr(body.voice, 40, 'Kore');
+        const style = cleanStr(body.style, 200, 'Natural, jelas, tenang, ritme stabil');
+        const projectId = body.projectId ? cleanStr(body.projectId, 80) : null;
+        const demoMode = Boolean(body.demoMode);
+
+        const id = generateId('med');
+        const now = new Date().toISOString();
+
+        if (demoMode) {
+          const meta: MediaJobMetadata = {
+            kind: 'media-job',
+            mediaType: 'voice',
+            provider: 'Mode Demo (Tanpa Panggilan TTS)',
+            model: 'gemini-3.8-flash-lite-tts',
+            prompt: text,
+            status: 'demo',
+            isDemo: true,
+            language,
+            voice,
+            style,
+            costNote: buildDemoMediaNote('voice'),
+          };
+          await db
+            .prepare(
+              `INSERT INTO assets (id, user_id, project_id, file_name, file_type, file_size_bytes, google_drive_url, notes, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'audio/demo', 0, '', ?, ?, ?)`
+            )
+            .bind(id, user.id, projectId, `demo-voice-${id}`, serializeMediaJobNotes(meta), now, now)
+            .run();
+          const row = await db
+            .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+            .bind(id, user.id)
+            .first<{
+              id: string;
+              user_id: string;
+              project_id: string | null;
+              file_name: string;
+              file_type: string;
+              file_size_bytes: number;
+              google_drive_url: string;
+              notes: string;
+              created_at: string;
+              updated_at: string;
+            }>();
+          return json({
+            job: row ? parseMediaJobFromAssetRow(row) : null,
+            previewDataUrl: null,
+            message: buildDemoMediaNote('voice'),
+          });
+        }
+
+        const result = await generateVoiceAdapter(env.GEMINI_API_KEY, {
+          text,
+          language,
+          voice,
+          style,
+        });
+        const meta: MediaJobMetadata = {
+          kind: 'media-job',
+          mediaType: 'voice',
+          provider: 'Google Gemini API',
+          model: result.model,
+          prompt: text,
+          status: 'completed',
+          isDemo: false,
+          language: result.language,
+          voice: result.voice,
+          style,
+          costNote: 'Output WAV 24kHz mono. File biner tidak disimpan di D1.',
+        };
+        await db
+          .prepare(
+            `INSERT INTO assets (id, user_id, project_id, file_name, file_type, file_size_bytes, google_drive_url, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)`
+          )
+          .bind(
+            id,
+            user.id,
+            projectId,
+            `voice-${id}.wav`,
+            result.mimeType,
+            result.sizeBytes,
+            serializeMediaJobNotes(meta),
+            now,
+            now
+          )
+          .run();
+        const row = await db
+          .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+          .bind(id, user.id)
+          .first<{
+            id: string;
+            user_id: string;
+            project_id: string | null;
+            file_name: string;
+            file_type: string;
+            file_size_bytes: number;
+            google_drive_url: string;
+            notes: string;
+            created_at: string;
+            updated_at: string;
+          }>();
+        return json({
+          job: row ? parseMediaJobFromAssetRow(row) : null,
+          previewDataUrl: `data:${result.mimeType};base64,${result.base64Data}`,
+        });
+      }
+
+      if (pathname === '/api/media/music' && method === 'POST') {
+        const db = requireDb(env);
+        const user = await requireUser(db, request);
+        const body = await readJsonBody(request);
+        const prompt = cleanStr(body.prompt, MEDIA_LIMITS.maxPromptChars);
+        if (!prompt) return json({ error: 'Prompt musik / ASMR wajib diisi.' }, 400);
+
+        const rawMode = cleanStr(body.musicMode, 30, 'prompt-only');
+        const musicMode: 'prompt-only' | 'lyria-clip' | 'lyria-full' | 'demo' =
+          rawMode === 'lyria-clip' || rawMode === 'lyria-full' || rawMode === 'demo'
+            ? rawMode
+            : 'prompt-only';
+        const projectId = body.projectId ? cleanStr(body.projectId, 80) : null;
+        const confirmPaid = body.confirmPaid === true;
+
+        if ((musicMode === 'lyria-clip' || musicMode === 'lyria-full') && !confirmPaid) {
+          return json(
+            {
+              error:
+                'Konfirmasi estimasi biaya wajib disetujui sebelum menjalankan Lyria (berbayar). Atau gunakan mode Prompt Saja / Mode Demo.',
+            },
+            400
+          );
+        }
+
+        const id = generateId('med');
+        const now = new Date().toISOString();
+
+        if (musicMode === 'demo') {
+          const meta: MediaJobMetadata = {
+            kind: 'media-job',
+            mediaType: 'music',
+            provider: 'Mode Demo (Tanpa API Berbayar)',
+            model: 'lyria-3-clip-preview',
+            prompt,
+            status: 'demo',
+            isDemo: true,
+            musicMode: 'demo',
+            costNote: buildDemoMediaNote('music'),
+          };
+          await db
+            .prepare(
+              `INSERT INTO assets (id, user_id, project_id, file_name, file_type, file_size_bytes, google_drive_url, notes, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'audio/demo', 0, '', ?, ?, ?)`
+            )
+            .bind(id, user.id, projectId, `demo-music-${id}`, serializeMediaJobNotes(meta), now, now)
+            .run();
+          const row = await db
+            .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+            .bind(id, user.id)
+            .first<{
+              id: string;
+              user_id: string;
+              project_id: string | null;
+              file_name: string;
+              file_type: string;
+              file_size_bytes: number;
+              google_drive_url: string;
+              notes: string;
+              created_at: string;
+              updated_at: string;
+            }>();
+          return json({
+            job: row ? parseMediaJobFromAssetRow(row) : null,
+            previewDataUrl: null,
+            message: buildDemoMediaNote('music'),
+          });
+        }
+
+        if (musicMode === 'prompt-only') {
+          const enriched = await generateStructuredJsonWorker<{
+            refinedPromptEn: string;
+            ambienceLayers: string[];
+            loopingAdvice: string;
+            honestyNote: string;
+          }>(env, {
+            prompt: `Sempurnakan prompt musik instrumental / ambience ASMR orisinal berikut (bebas hak cipta, jangan sebut nama musisi/lagu): "${prompt}".`,
+            systemInstruction: `${HONEST_SYSTEM_BASE} Jelaskan dengan tegas bahwa hasil ini hanya teks prompt untuk disalin, BUKAN file audio jadi.`,
+            thinkingLevel: 'low',
+            schema: {
+              type: 'object',
+              properties: {
+                refinedPromptEn: { type: 'string' },
+                ambienceLayers: { type: 'array', items: { type: 'string' } },
+                loopingAdvice: { type: 'string' },
+                honestyNote: { type: 'string' },
+              },
+              required: ['refinedPromptEn', 'ambienceLayers', 'loopingAdvice', 'honestyNote'],
+            },
+          });
+
+          const textOutput = [
+            `Prompt Disempurnakan (EN):\n${enriched.refinedPromptEn}`,
+            `Lapisan Ambience:\n${enriched.ambienceLayers.map((l) => `- ${l}`).join('\n')}`,
+            `Tips Loop & Mixing:\n${enriched.loopingAdvice}`,
+            `Catatan: ${enriched.honestyNote}`,
+          ].join('\n\n');
+
+          const meta: MediaJobMetadata = {
+            kind: 'media-job',
+            mediaType: 'music',
+            provider: 'Google Gemini API (Prompt Teks Saja)',
+            model: env.GEMINI_MODEL || 'gemini-helium',
+            prompt,
+            status: 'completed',
+            isDemo: false,
+            musicMode: 'prompt-only',
+            costNote: 'Mode Prompt Saja — menghasilkan teks prompt, BUKAN file audio jadi.',
+            textOutput,
+          };
+          await db
+            .prepare(
+              `INSERT INTO assets (id, user_id, project_id, file_name, file_type, file_size_bytes, google_drive_url, notes, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'text/plain', 0, '', ?, ?, ?)`
+            )
+            .bind(id, user.id, projectId, `music-prompt-${id}.txt`, serializeMediaJobNotes(meta), now, now)
+            .run();
+          const row = await db
+            .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+            .bind(id, user.id)
+            .first<{
+              id: string;
+              user_id: string;
+              project_id: string | null;
+              file_name: string;
+              file_type: string;
+              file_size_bytes: number;
+              google_drive_url: string;
+              notes: string;
+              created_at: string;
+              updated_at: string;
+            }>();
+          return json({
+            job: row ? parseMediaJobFromAssetRow(row) : null,
+            previewDataUrl: null,
+            promptResult: enriched,
+            message: 'Prompt musik/ASMR selesai dibuat (teks saja, belum berupa file audio).',
+          });
+        }
+
+        const result = await generateMusicAdapter(env.GEMINI_API_KEY, {
+          prompt,
+          mode: musicMode,
+        });
+        const meta: MediaJobMetadata = {
+          kind: 'media-job',
+          mediaType: 'music',
+          provider: 'Google Gemini API (Lyria)',
+          model: result.model,
+          prompt,
+          status: 'completed',
+          isDemo: false,
+          musicMode,
+          costNote: 'Generasi audio Lyria dijalankan dengan persetujuan biaya pengguna. File biner tidak disimpan di D1.',
+          textOutput: result.lyrics,
+        };
+        await db
+          .prepare(
+            `INSERT INTO assets (id, user_id, project_id, file_name, file_type, file_size_bytes, google_drive_url, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)`
+          )
+          .bind(
+            id,
+            user.id,
+            projectId,
+            `music-${id}.mp3`,
+            result.mimeType,
+            result.sizeBytes,
+            serializeMediaJobNotes(meta),
+            now,
+            now
+          )
+          .run();
+        const row = await db
+          .prepare('SELECT * FROM assets WHERE id = ? AND user_id = ?')
+          .bind(id, user.id)
+          .first<{
+            id: string;
+            user_id: string;
+            project_id: string | null;
+            file_name: string;
+            file_type: string;
+            file_size_bytes: number;
+            google_drive_url: string;
+            notes: string;
+            created_at: string;
+            updated_at: string;
+          }>();
+        return json({
+          job: row ? parseMediaJobFromAssetRow(row) : null,
+          previewDataUrl: `data:${result.mimeType};base64,${result.base64Data}`,
+          lyrics: result.lyrics,
+        });
       }
 
       return json({ error: 'Endpoint API tidak ditemukan.' }, 404);

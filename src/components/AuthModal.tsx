@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Loader2, Lock } from 'lucide-react';
+import { Eye, EyeOff, Loader2, Lock } from 'lucide-react';
 import { loginAccount, registerAccount, setAuthToken } from '../lib/api';
 import type { AuthUserInfo } from '../types/studio';
 
@@ -13,6 +13,7 @@ export function AuthScreen({ onAuthenticated, d1Message }: AuthScreenProps) {
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -68,6 +69,7 @@ export function AuthScreen({ onAuthenticated, d1Message }: AuthScreenProps) {
             type="button"
             onClick={() => {
               setMode('login');
+              setShowPassword(false);
               setError(null);
             }}
             className={`rounded-md py-2 text-xs font-medium transition-colors ${
@@ -82,6 +84,7 @@ export function AuthScreen({ onAuthenticated, d1Message }: AuthScreenProps) {
             type="button"
             onClick={() => {
               setMode('register');
+              setShowPassword(false);
               setError(null);
             }}
             className={`rounded-md py-2 text-xs font-medium transition-colors ${
@@ -130,15 +133,26 @@ export function AuthScreen({ onAuthenticated, d1Message }: AuthScreenProps) {
             <label className="mb-1 block text-xs font-medium text-slate-700">
               Kata Sandi {mode === 'register' && '(minimal 8 karakter)'}
             </label>
-            <input
-              type="password"
-              required
-              minLength={mode === 'register' ? 8 : 1}
-              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-            />
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={mode === 'register' ? 8 : 1}
+                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 py-2 pl-3 pr-10 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                title={showPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
           {error && (

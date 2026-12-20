@@ -22,6 +22,8 @@ import { ClientsPage } from './pages/ClientsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { IdeasPage } from './pages/IdeasPage';
 import { ImageStudioPage } from './pages/ImageStudioPage';
+import { MediaStudioPage } from './pages/MediaStudioPage';
+import { ProductionEnginePage } from './pages/ProductionEnginePage';
 import { ProductionPage } from './pages/ProductionPage';
 import { ResearchPage } from './pages/ResearchPage';
 import { ScriptWriterPage } from './pages/ScriptWriterPage';
@@ -191,17 +193,27 @@ export default function App() {
 
   async function handleSaveDraft(
     draft: Omit<ContentDraft, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> & { id?: string }
-  ) {
+  ): Promise<ContentDraft | null> {
     if (isD1Mode && authUser) {
       try {
-        await d1Api.saveProject(draft);
+        const saved = await d1Api.saveProject(draft);
         setDrafts(await d1Api.listProjects());
+        return saved;
       } catch (err) {
         notify('error', err instanceof Error ? err.message : 'Gagal menyimpan proyek ke D1.');
+        throw err;
       }
+    }
+    const saved = studioRepo.saveDraft(draft);
+    setDrafts(studioRepo.listDrafts());
+    return saved;
+  }
+
+  async function handleRefreshProjects() {
+    if (isD1Mode && authUser) {
+      setDrafts(await d1Api.listProjects());
       return;
     }
-    studioRepo.saveDraft(draft);
     setDrafts(studioRepo.listDrafts());
   }
 
@@ -559,6 +571,19 @@ export default function App() {
             />
           )}
 
+          {activeModule === 'production-engine' && (
+            <ProductionEnginePage
+              initialForm={sharedForm}
+              drafts={drafts}
+              isD1Mode={isD1Mode}
+              onFormChange={setSharedForm}
+              onSaveDraft={handleSaveDraft}
+              onDeleteDraft={handleDeleteDraft}
+              onRefreshProjects={handleRefreshProjects}
+              onNotify={notify}
+            />
+          )}
+
           {activeModule === 'riset-tren' && (
             <ResearchPage
               initialForm={sharedForm}
@@ -619,6 +644,14 @@ export default function App() {
               drafts={drafts}
               onAttachToDraft={(id, text) => handleAttachFieldToDraft(id, 'audioPrompts', text)}
               onSaveNewDraft={(d) => void handleSaveDraft(d)}
+              onNotify={notify}
+            />
+          )}
+
+          {activeModule === 'media-studio' && (
+            <MediaStudioPage
+              drafts={drafts}
+              isD1Mode={isD1Mode}
               onNotify={notify}
             />
           )}

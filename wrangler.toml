@@ -1,4 +1,4 @@
-name = "ai-creator-studio"
+name = "ai-crator-studio"
 main = "worker/index.ts"
 compatibility_date = "2025-02-01"
 compatibility_flags = ["nodejs_compat"]

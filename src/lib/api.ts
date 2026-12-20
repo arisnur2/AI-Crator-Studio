@@ -427,6 +427,169 @@ export function callAnalyzeMetrics(
   return postJson<MetricsReviewApiResponse>('/api/ai/analyze-metrics', { entries });
 }
 
+export interface ProductionEngineRequest {
+  businessType: string;
+  topic: string;
+  primaryPlatform: string;
+  targetAudience: string;
+  language: string;
+  duration: string;
+  visualStyle: string;
+  contentGoal: string;
+  sceneCount?: number;
+  projectId?: string | null;
+}
+
+export interface ProductionEngineResponse {
+  package: import('../types/studio').ProductionPackage;
+  project?: ContentDraft | null;
+}
+
+export function callProductionEngine(
+  params: ProductionEngineRequest
+): Promise<ProductionEngineResponse> {
+  return postJson<ProductionEngineResponse>('/api/ai/production-engine', params);
+}
+
+// ===== AI MEDIA PRODUCTION STUDIO API =====
+export interface MediaCapabilitiesResponse {
+  runtime: 'cloudflare-workers' | 'preview-node';
+  d1Connected: boolean;
+  capabilities: import('../../shared/mediaProviders').MediaProviderCapability[];
+}
+
+export interface MediaGenerationResponse {
+  job: import('../../shared/mediaProviders').MediaJobRecord | null;
+  previewDataUrl: string | null;
+  message?: string;
+  lyrics?: string;
+  promptResult?: {
+    refinedPromptEn: string;
+    ambienceLayers: string[];
+    loopingAdvice: string;
+    honestyNote: string;
+  };
+}
+
+export function fetchMediaCapabilities(): Promise<MediaCapabilitiesResponse> {
+  return requestJson<MediaCapabilitiesResponse>('/api/media/capabilities', 'GET');
+}
+
+export function listMediaLibrary(filters?: {
+  projectId?: string;
+  mediaType?: string;
+  date?: string;
+}): Promise<{ items: import('../../shared/mediaProviders').MediaJobRecord[] }> {
+  const qs = new URLSearchParams();
+  if (filters?.projectId) qs.set('projectId', filters.projectId);
+  if (filters?.mediaType) qs.set('mediaType', filters.mediaType);
+  if (filters?.date) qs.set('date', filters.date);
+  const query = qs.toString();
+  return requestJson<{ items: import('../../shared/mediaProviders').MediaJobRecord[] }>(
+    `/api/media/library${query ? `?${query}` : ''}`,
+    'GET'
+  );
+}
+
+export function saveMediaJobMetadata(params: {
+  mediaType: import('../../shared/mediaProviders').MediaType;
+  fileName?: string;
+  fileType?: string;
+  fileSizeBytes?: number;
+  externalUrl?: string;
+  provider?: string;
+  model?: string;
+  prompt: string;
+  projectId?: string | null;
+  isDemo?: boolean;
+  costNote?: string;
+  textOutput?: string;
+}): Promise<{ item: import('../../shared/mediaProviders').MediaJobRecord | null }> {
+  return postJson('/api/media/jobs', params);
+}
+
+export function updateMediaJobMetadata(
+  id: string,
+  params: {
+    externalUrl?: string;
+    fileName?: string;
+    projectId?: string | null;
+  }
+): Promise<{ item: import('../../shared/mediaProviders').MediaJobRecord | null }> {
+  return requestJson(`/api/media/jobs/${encodeURIComponent(id)}`, 'PUT', params);
+}
+
+export function deleteMediaJob(id: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/media/jobs/${encodeURIComponent(id)}`, 'DELETE');
+}
+
+export function generateMediaImage(params: {
+  prompt: string;
+  aspectRatio: string;
+  style: string;
+  model: string;
+  imageSize?: string;
+  projectId?: string | null;
+  demoMode?: boolean;
+  confirmPaid?: boolean;
+}): Promise<MediaGenerationResponse> {
+  return postJson<MediaGenerationResponse>('/api/media/image', params);
+}
+
+export function startMediaVideo(params: {
+  prompt: string;
+  aspectRatio: string;
+  duration: string;
+  resolution: string;
+  videoMode: 'text-to-video' | 'image-to-video';
+  imageBase64?: string;
+  imageMimeType?: string;
+  projectId?: string | null;
+  demoMode?: boolean;
+  confirmPaid?: boolean;
+}): Promise<MediaGenerationResponse> {
+  return postJson<MediaGenerationResponse>('/api/media/video', params);
+}
+
+export function pollMediaVideoStatus(jobId: string): Promise<{
+  job: import('../../shared/mediaProviders').MediaJobRecord;
+  hasVideo: boolean;
+}> {
+  return requestJson(`/api/media/video/${encodeURIComponent(jobId)}/status`, 'GET');
+}
+
+export async function fetchMediaVideoBlob(jobId: string): Promise<Blob> {
+  const res = await fetch(`/api/media/video/${encodeURIComponent(jobId)}/download`, {
+    method: 'GET',
+    headers: buildHeaders(false),
+  });
+  if (!res.ok) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errData.error || `Gagal mengambil file video (status ${res.status}).`);
+  }
+  return res.blob();
+}
+
+export function generateMediaVoice(params: {
+  text: string;
+  language: string;
+  voice: string;
+  style: string;
+  projectId?: string | null;
+  demoMode?: boolean;
+}): Promise<MediaGenerationResponse> {
+  return postJson<MediaGenerationResponse>('/api/media/voice', params);
+}
+
+export function generateMediaMusic(params: {
+  prompt: string;
+  musicMode: 'prompt-only' | 'lyria-clip' | 'lyria-full' | 'demo';
+  projectId?: string | null;
+  confirmPaid?: boolean;
+}): Promise<MediaGenerationResponse> {
+  return postJson<MediaGenerationResponse>('/api/media/music', params);
+}
+
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {

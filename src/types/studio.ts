@@ -1,12 +1,14 @@
 export type ModuleId =
   | 'dashboard'
   | 'ai-manager'
+  | 'production-engine'
   | 'riset-tren'
   | 'ide-konten'
   | 'script-writer'
   | 'image-studio'
   | 'video-studio'
   | 'audio-studio'
+  | 'media-studio'
   | 'seo-metadata'
   | 'kalender'
   | 'produksi'
@@ -146,8 +148,103 @@ export interface PlatformAdaptation {
   cta: string;
 }
 
+export interface ProductionScriptScene {
+  sceneNumber: number;
+  duration: string;
+  narration: string;
+  dialogue: string;
+  subtitle: string;
+  onScreenText: string;
+  visualDirection: string;
+}
+
+export interface ProductionVisualScene {
+  sceneNumber: number;
+  sceneLabel: string;
+  imagePromptEn: string;
+  negativePrompt: string;
+  videoPromptEn: string;
+  cameraDescription: string;
+  lighting: string;
+  objectMotion: string;
+  aspectRatio: string;
+}
+
+export interface ProductionPlatformVersion {
+  platform: 'TikTok' | 'Instagram Reels' | 'YouTube Shorts' | 'Facebook Reels';
+  hook: string;
+  structure: string;
+  caption: string;
+  cta: string;
+  hashtags: string[];
+  formatNote: string;
+}
+
+export interface ProductionThumbnailConcept {
+  visualDescription: string;
+  overlayText: string;
+  focalNote: string;
+}
+
+export interface ProductionPackage {
+  contentId: string;
+  projectId?: string | null;
+  generatedAt: string;
+  input: {
+    businessType: BusinessType;
+    topic: string;
+    primaryPlatform: string;
+    targetAudience: string;
+    language: string;
+    duration: string;
+    visualStyle: string;
+    contentGoal: string;
+  };
+  planner: {
+    title: string;
+    ideaSummary: string;
+    researchNotes: string;
+    targetAudienceRefined: string;
+    contentAngle: string;
+    openingHook: string;
+    hookAlternatives: string[];
+    goalSummary: string;
+    primaryCta: string;
+    factVsIdeaNote: string;
+  };
+  scriptWriter: {
+    fullScript: string;
+    storytellingNotes: string;
+    totalDuration: string;
+    scenes: ProductionScriptScene[];
+  };
+  visualGenerator: {
+    consistencyGuide: string;
+    scenes: ProductionVisualScene[];
+  };
+  audioGenerator: {
+    musicPromptEn: string;
+    asmrPromptEn: string;
+    soundEffects: string[];
+    voiceOverDirection: string;
+    audioMoodRecommendation: string;
+    copyrightNotes: string[];
+  };
+  platformAdapter: ProductionPlatformVersion[];
+  seo: {
+    titles: string[];
+    description: string;
+    hashtags: string[];
+    primaryKeywords: string[];
+    longTailKeywords: string[];
+    thumbnailConcepts: ProductionThumbnailConcept[];
+    seoHonestyNote: string;
+  };
+  honestyNotice: string;
+}
+
 /**
- * Firestore-ready document: collection "drafts"
+ * Firestore-ready document: collection "drafts" (also maps to Cloudflare D1 table "projects")
  */
 export interface ContentDraft {
   id: string;
@@ -176,6 +273,8 @@ export interface ContentDraft {
     hashtags: string[];
     keywords: string[];
     thumbnailConcept: string;
+    contentId?: string;
+    productionPackage?: ProductionPackage;
   };
   researchNotes: string;
   notes: string;
@@ -315,6 +414,7 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', group: 'Utama' },
   { id: 'ai-manager', label: 'AI Manager', group: 'Utama' },
+  { id: 'production-engine', label: 'Production Engine', group: 'Utama' },
   { id: 'riset-tren', label: 'Riset Tren', group: 'Riset & Konten' },
   { id: 'ide-konten', label: 'Generator Ide Konten', group: 'Riset & Konten' },
   { id: 'script-writer', label: 'Script Writer', group: 'Riset & Konten' },
@@ -322,6 +422,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'image-studio', label: 'AI Image Studio', group: 'Studio Prompt' },
   { id: 'video-studio', label: 'AI Video Studio', group: 'Studio Prompt' },
   { id: 'audio-studio', label: 'Audio dan ASMR Studio', group: 'Studio Prompt' },
+  { id: 'media-studio', label: 'Media Production Studio', group: 'Studio Prompt' },
   { id: 'kalender', label: 'Kalender Konten', group: 'Operasional' },
   { id: 'produksi', label: 'Manajemen Produksi', group: 'Operasional' },
   { id: 'clients', label: 'Klien & Brief UMKM', group: 'Operasional' },
