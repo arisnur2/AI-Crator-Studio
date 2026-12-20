@@ -1,0 +1,28 @@
+name = "ai-creator-studio"
+main = "worker/index.ts"
+compatibility_date = "2025-02-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Menyajikan hasil build React Vite (folder dist/) langsung dari Worker
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Binding database Cloudflare D1 (SQLite)
+# Ganti database_id dengan ID asli setelah menjalankan:
+#   npx wrangler d1 create ai-creator-studio-db
+[[d1_databases]]
+binding = "DB"
+database_name = "ai-creator-studio-db"
+database_id = "GANTI_DENGAN_DATABASE_ID_DARI_CLOUDFLARE"
+
+# Variabel non-rahasia opsional
+[vars]
+APP_ENV = "production"
+GEMINI_MODEL = "gemini-helium"
+
+# CATATAN PENTING:
+# JANGAN menaruh GEMINI_API_KEY di file ini atau di GitHub!
+# Simpan sebagai Cloudflare Secret dengan perintah:
+#   npx wrangler secret put GEMINI_API_KEY
