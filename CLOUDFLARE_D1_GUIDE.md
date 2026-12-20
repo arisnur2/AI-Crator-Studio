@@ -19,18 +19,24 @@ npm install
 npx wrangler login
 ```
 
-## 2. Buat Database Cloudflare D1
+## 2. Buat & Pasang Binding Database Cloudflare D1
+Buat database di Cloudflare Dashboard (**Storage & Databases > D1 SQL Database > Create**) atau lewat CLI:
 ```bash
 npx wrangler d1 create ai-creator-studio-db
 ```
-Perintah tersebut akan menampilkan `database_id`. Salin nilai `database_id` ke dalam file `wrangler.toml`:
+Setelah database terbuat, hubungkan ke Worker dengan **salah satu** cara berikut (agar tidak muncul error `code: 10021`):
+
+- **Cara A (Paling mudah — via Dashboard):** Buka Worker Anda > **Settings > Bindings > Add > D1 Database** → isi **Variable name**: `DB` → pilih database Anda → **Save & Deploy**.
+- **Cara B (via `wrangler.toml`):** Hapus tanda `#` pada blok `[[d1_databases]]` di `wrangler.toml`, lalu ganti `database_id` dengan UUID asli dari Cloudflare (bukan teks placeholder):
 
 ```toml
 [[d1_databases]]
 binding = "DB"
 database_name = "ai-creator-studio-db"
-database_id = "MASUKKAN_DATABASE_ID_ASLI_DI_SINI"
+database_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 ```
+
+> Catatan: Nama Worker pada `wrangler.toml` (`name = "ai-creator-studio"`) sebaiknya disamakan dengan nama Worker di Cloudflare Dashboard Anda jika berbeda.
 
 ## 3. Jalankan Migrasi `schema.sql`
 Skema berisi 10 tabel utama (`users`, `projects`, `ideas`, `scripts`, `prompts`, `clients`, `calendar`, `assets`, `analytics`, `chat_history`) ditambah tabel pendukung autentikasi `sessions`.

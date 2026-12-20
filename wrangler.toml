@@ -10,12 +10,20 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 
 # Binding database Cloudflare D1 (SQLite)
-# Ganti database_id dengan ID asli setelah menjalankan:
-#   npx wrangler d1 create ai-creator-studio-db
-[[d1_databases]]
-binding = "DB"
-database_name = "ai-creator-studio-db"
-database_id = "GANTI_DENGAN_DATABASE_ID_DARI_CLOUDFLARE"
+# PENTING: Jangan biarkan database_id berisi teks placeholder karena akan
+# gagal deploy dengan error [code: 10021].
+#
+# Pilih SALAH SATU cara:
+# 1) Lewat Cloudflare Dashboard: Workers > Settings > Bindings > Add > D1 Database
+#    - Variable name : DB
+#    - D1 database   : pilih database Anda (mis. ai-creator-studio-db)
+# 2) Atau hapus tanda '#' di bawah lalu ganti database_id dengan UUID asli dari:
+#    npx wrangler d1 create ai-creator-studio-db
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "ai-creator-studio-db"
+# database_id = "tempel-uuid-database-id-asli-di-sini"
 
 # Variabel non-rahasia opsional
 [vars]
