@@ -41,10 +41,13 @@ export interface Env {
   APP_ENV?: string;
 }
 
+export type UserRole = 'admin' | 'user';
+
 export interface AuthUser {
   id: string;
   email: string;
   displayName: string;
+  role: UserRole;
   settings: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;

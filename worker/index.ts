@@ -3,7 +3,7 @@ import {
   generateId,
   getAuthenticatedUser,
   hashPassword,
-  isValidEmail,
+  isValidUserIdentifier,
   revokeSession,
   verifyPassword,
 } from './auth.ts';
@@ -13,7 +13,7 @@ import {
   runAiManagerTurnWorker,
   type ManagerHistoryItem,
 } from './gemini.ts';
-import type { AuthUser, D1Database, Env } from './types.ts';
+import type { AuthUser, D1Database, Env, UserRole } from './types.ts';
 
 const HONEST_SYSTEM_BASE = `Anda adalah asisten produksi konten profesional di AI Creator Studio.
 Kreator beroperasi tanpa tampil di kamera (faceless) dengan tiga bisnis: Affiliate Marketing, Jasa Video AI untuk UMKM, dan YouTube ASMR & Musik Instrumental target USA.
@@ -245,11 +245,19 @@ export default {
       if (pathname === '/api/auth/register' && method === 'POST') {
         const db = requireDb(env);
         const body = await readJsonBody(request);
-        const email = cleanStr(body.email, 254).toLowerCase();
+        const email = cleanStr(body.identifier ?? body.userId ?? body.email, 254).toLowerCase();
         const displayName = cleanStr(body.displayName, 100);
         const password = typeof body.password === 'string' ? body.password : '';
 
-        if (!isValidEmail(email)) return json({ error: 'Format email tidak valid.' }, 400);
+        if (!isValidUserIdentifier(email)) {
+          return json(
+            {
+              error:
+                'User ID atau email tidak valid (User ID minimal 3 karakter huruf/angka/titik/garis bawah, atau email valid).',
+            },
+            400
+          );
+        }
         if (!displayName) return json({ error: 'Nama tampilan wajib diisi.' }, 400);
         if (password.length < 8 || password.length > 128) {
           return json({ error: 'Kata sandi harus terdiri dari 8 sampai 128 karakter.' }, 400);
@@ -260,19 +268,20 @@ export default {
           .bind(email)
           .first<{ id: string }>();
         if (existing) {
-          return json({ error: 'Email sudah terdaftar. Silakan masuk.' }, 409);
+          return json({ error: 'User ID atau email sudah terdaftar. Silakan masuk.' }, 409);
         }
 
         const userId = generateId('usr');
         const now = new Date().toISOString();
         const { hash, salt } = await hashPassword(password);
+        const defaultSettings = { role: 'user' as UserRole };
 
         await db
           .prepare(
             `INSERT INTO users (id, email, display_name, password_hash, password_salt, settings_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, '{}', ?, ?)`
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
           )
-          .bind(userId, email, displayName, hash, salt, now, now)
+          .bind(userId, email, displayName, hash, salt, JSON.stringify(defaultSettings), now, now)
           .run();
 
         const session = await createSession(db, userId);
@@ -284,7 +293,8 @@ export default {
               id: userId,
               email,
               displayName,
-              settings: {},
+              role: 'user' as UserRole,
+              settings: defaultSettings,
               createdAt: now,
               updatedAt: now,
             },
@@ -296,11 +306,11 @@ export default {
       if (pathname === '/api/auth/login' && method === 'POST') {
         const db = requireDb(env);
         const body = await readJsonBody(request);
-        const email = cleanStr(body.email, 254).toLowerCase();
+        const email = cleanStr(body.identifier ?? body.userId ?? body.email, 254).toLowerCase();
         const password = typeof body.password === 'string' ? body.password : '';
 
         if (!email || !password) {
-          return json({ error: 'Email dan kata sandi wajib diisi.' }, 400);
+          return json({ error: 'User ID / Email dan kata sandi wajib diisi.' }, 400);
         }
 
         const row = await db
@@ -321,14 +331,16 @@ export default {
           }>();
 
         if (!row) {
-          return json({ error: 'Email atau kata sandi salah.' }, 401);
+          return json({ error: 'User ID / Email atau kata sandi salah.' }, 401);
         }
 
         const ok = await verifyPassword(password, row.password_hash, row.password_salt);
         if (!ok) {
-          return json({ error: 'Email atau kata sandi salah.' }, 401);
+          return json({ error: 'User ID / Email atau kata sandi salah.' }, 401);
         }
 
+        const parsedSettings = safeJsonParse<Record<string, unknown>>(row.settings_json, {});
+        const role: UserRole = parsedSettings.role === 'admin' ? 'admin' : 'user';
         const session = await createSession(db, row.id);
         return json({
           token: session.token,
@@ -337,7 +349,8 @@ export default {
             id: row.id,
             email: row.email,
             displayName: row.display_name,
-            settings: safeJsonParse(row.settings_json, {}),
+            role,
+            settings: parsedSettings,
             createdAt: row.created_at,
             updatedAt: row.updated_at,
           },
@@ -361,7 +374,16 @@ export default {
         const user = await requireUser(db, request);
         const body = await readJsonBody(request);
         const displayName = cleanStr(body.displayName, 100, user.displayName);
-        const settingsJson = JSON.stringify(body.settings ?? user.settings ?? {});
+        const incoming =
+          body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings)
+            ? (body.settings as Record<string, unknown>)
+            : user.settings ?? {};
+        // Pertahankan role asli dari server agar pengguna tidak dapat mengubah hak akses sendiri.
+        const mergedSettings: Record<string, unknown> = {
+          ...incoming,
+          role: user.role,
+        };
+        const settingsJson = JSON.stringify(mergedSettings);
         const now = new Date().toISOString();
 
         await db
@@ -375,7 +397,8 @@ export default {
           user: {
             ...user,
             displayName,
-            settings: safeJsonParse(settingsJson, {}),
+            role: user.role,
+            settings: mergedSettings,
             updatedAt: now,
           },
         });

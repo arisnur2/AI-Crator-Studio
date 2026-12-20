@@ -112,14 +112,16 @@ export function AuthScreen({ onAuthenticated, d1Message }: AuthScreenProps) {
           )}
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">Email</label>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              User ID atau Email
+            </label>
             <input
-              type="email"
+              type="text"
               required
-              autoComplete="email"
+              autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="nama@email.com"
+              placeholder="Contoh: arisnur2 atau nama@email.com"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
             />
           </div>

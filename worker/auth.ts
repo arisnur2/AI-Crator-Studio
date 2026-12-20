@@ -1,4 +1,4 @@
-import type { AuthUser, D1Database } from './types.ts';
+import type { AuthUser, D1Database, UserRole } from './types.ts';
 
 const PBKDF2_ITERATIONS = 100_000;
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 hari
@@ -43,6 +43,12 @@ export function generateId(prefix: string): string {
 
 export function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254;
+}
+
+export function isValidUserIdentifier(value: string): boolean {
+  if (!value || value.length < 3 || value.length > 254) return false;
+  if (isValidEmail(value)) return true;
+  return /^[a-z0-9._-]{3,50}$/.test(value);
 }
 
 export async function hashPassword(password: string, existingSaltHex?: string): Promise<{ hash: string; salt: string }> {
@@ -159,10 +165,13 @@ export async function getAuthenticatedUser(
     parsedSettings = {};
   }
 
+  const role: UserRole = parsedSettings.role === 'admin' ? 'admin' : 'user';
+
   return {
     id: row.id,
     email: row.email,
     displayName: row.display_name,
+    role,
     settings: parsedSettings,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

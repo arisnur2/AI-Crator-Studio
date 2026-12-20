@@ -300,6 +300,7 @@ export interface AuthUserInfo {
   id: string;
   email: string;
   displayName: string;
+  role?: 'admin' | 'user';
   settings: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
